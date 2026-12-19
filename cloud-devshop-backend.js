@@ -51,7 +51,10 @@
 
   const say = (message) => toast(message);
   const userLabel = (u) => (u && (u.displayName || (u.email || '').split('@')[0])) || 'Creator';
-  const safeName = (s) => String(s || 'resource').replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(0, 100);
+  const safeName = (s) => {
+  const ext = String(s || '').split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '');
+  return 'file_' + Date.now() + (ext ? '.' + ext : '');
+};
   const showError = (e, fallback) => {
     console.error(e);
     say(fallback || e?.message || 'Произошла ошибка.');
