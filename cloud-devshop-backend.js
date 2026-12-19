@@ -223,3 +223,253 @@
       <button class="btn primary" style="width:100%;margin-top:17px" onclick="publishItem()">${t('submit')}</button>
       <p class="hint">${t('uploadNote')}</p>`);
   };
+  window.previewCover = function (input) {
+    const file = input.files?.[0];
+    const preview = $('#coverPreview');
+    if (!file || !preview) return;
+    if (!file.type.startsWith('image/')) {
+      say('Выбери изображение.');
+      input.value = '';
+      return;
+    }
+    preview.src = URL.createObjectURL(file);
+    preview.style.display = 'block';
+  };
+
+  window.publishItem = async function () {
+    if (busy) return;
+    const user = auth.currentUser;
+    if (!user) { openLogin('signup'); return; }
+
+    const name = $('#pName').value.trim();
+    const desc = $('#pDesc').value.trim();
+    const cat = $('#pCat').value;
+    const file = $('#pFile').files?.[0];
+    const cover = $('#pCover').files?.[0];
+    const price = Math.max(0, Number($('#pPrice').value) || 0);
+
+    if (!name || !file) {
+      say('Укажи название и выбери файл.');
+      return;
+    }
+    if (file.size > 50 * 1024 * 1024 || (cover && cover.size > 50 * 1024 * 1024)) {
+      say('Файл превышает лимит 50 МБ.');
+      return;
+    }
+
+    busy = true;
+    try {
+      const listingRef = db.collection('listings').doc();
+      const base = user.uid + '/' + listingRef.id + '/';
+      const filePath = base + safeName(file.name);
+
+      const fileUpload = await storageClient.storage.from(BUCKET).upload(filePath, file, {
+        upsert: false,
+        contentType: file.type || 'application/octet-stream'
+      });
+      if (fileUpload.error) throw fileUpload.error;
+
+      let coverPath = '';
+      if (cover) {
+        coverPath = base + 'cover_' + safeName(cover.name);
+        const coverUpload = await storageClient.storage.from(BUCKET).upload(coverPath, cover, {
+          upsert: false,
+          contentType: cover.type || 'image/jpeg'
+        });
+        if (coverUpload.error) throw coverUpload.error;
+      }
+
+      await listingRef.set({
+        name,
+        desc,
+        cat,
+        price,
+        ownerId: user.uid,
+        sellerName: userLabel(user),
+        filePath,
+        fileName: file.name,
+        coverPath,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+
+      close();
+      say('Публикация добавлена!');
+      await loadListings();
+    } catch (e) {
+      showError(e, 'Не удалось опубликовать ресурс. Проверь настройки Supabase Storage.');
+    } finally {
+      busy = false;
+    }
+  };
+
+  window.downloadItem = async function (id) {
+    if (!auth.currentUser) {
+      say(t('downloadUnavailable'));
+      openLogin('login');
+      return;
+    }
+    try {
+      const doc = await db.collection('listings').doc(id).get();
+      if (!doc.exists) throw new Error('Публикация не найдена.');
+      const item = doc.data();
+      const { data, error } = await storageClient.storage.from(BUCKET).createSignedUrl(item.filePath, 300);
+      if (error) throw error;
+
+      const a = document.createElement('a');
+      a.href = data.signedUrl;
+      a.download = item.fileName || 'resource';
+      a.target = '_blank';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch (e) {
+      showError(e, 'Не удалось скачать файл. Проверь доступ к Supabase Storage.');
+    }
+  };
+
+  window.startChat = async function (listingId) {
+    const user = auth.currentUser;
+    if (!user) { openLogin('login'); return; }
+
+    try {
+      const listingDoc = await db.collection('listings').doc(listingId).get();
+      if (!listingDoc.exists) throw new Error('Публикация не найдена.');
+
+      const listing = listingDoc.data();
+      if (listing.ownerId === user.uid) {
+        say('Это твоя публикация.');
+        return;
+      }
+
+      const chatId = listingId + '_' + user.uid;
+      const chatRef = db.collection('chats').doc(chatId);
+      const chatDoc = await chatRef.get();
+
+      if (!chatDoc.exists) {
+        await chatRef.set({
+          listingId,
+          listingName: listing.name || 'Resource',
+          participants: [user.uid, listing.ownerId],
+          buyerId: user.uid,
+          sellerId: listing.ownerId,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        });
+      }
+      openChat(chatId);
+    } catch (e) {
+      showError(e, 'Не удалось открыть чат.');
+    }
+  };
+
+  window.openChat = async function (chatId) {
+    const user = auth.currentUser;
+    if (!user) { openLogin('login'); return; }
+
+    activeChatId = chatId;
+    if (activeMessageUnsubscribe) activeMessageUnsubscribe();
+
+    modal(`
+      <h2>Чат</h2>
+      <div id="chatMessages" style="height:260px;overflow:auto;padding:10px;background:#f7f7f7;border-radius:12px;margin:12px 0">
+        Загрузка сообщений...
+      </div>
+      <div style="display:flex;gap:8px">
+        <input id="chatInput" placeholder="Сообщение..." maxlength="1000" style="flex:1;min-width:0">
+        <button class="btn primary" onclick="sendMessage()">➤</button>
+      </div>
+    `);
+
+    const messages = db.collection('chats').doc(chatId)
+      .collection('messages').orderBy('createdAt', 'asc');
+
+    activeMessageUnsubscribe = messages.onSnapshot((snapshot) => {
+      const area = $('#chatMessages');
+      if (!area || activeChatId !== chatId) return;
+
+      area.innerHTML = snapshot.docs.map(doc => {
+        const m = doc.data();
+        const mine = m.senderId === user.uid;
+        return `<div style="margin:8px 0;text-align:${mine ? 'right' : 'left'}">
+          <span style="display:inline-block;max-width:85%;padding:9px 12px;border-radius:12px;background:${mine ? '#ffeadb' : '#fff'};overflow-wrap:anywhere">
+            ${esc(m.text || '')}
+          </span>
+        </div>`;
+      }).join('') || '<p>Пока нет сообщений.</p>';
+
+      area.scrollTop = area.scrollHeight;
+    }, (e) => showError(e, 'Не удалось загрузить сообщения.'));
+  };
+
+  window.sendMessage = async function () {
+    const user = auth.currentUser;
+    const input = $('#chatInput');
+    const message = input?.value.trim();
+    const chatId = activeChatId;
+
+    if (!user || !message || !chatId) return;
+
+    input.value = '';
+    try {
+      const chatRef = db.collection('chats').doc(chatId);
+      await chatRef.collection('messages').add({
+        senderId: user.uid,
+        text: message,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+      await chatRef.update({
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+    } catch (e) {
+      if (input) input.value = message;
+      showError(e, 'Не удалось отправить сообщение.');
+    }
+  };
+
+  window.openInbox = async function () {
+    const user = auth.currentUser;
+    if (!user) { openLogin('login'); return; }
+
+    try {
+      const snapshot = await db.collection('chats')
+        .where('participants', 'array-contains', user.uid)
+        .get();
+
+      const chats = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      }));
+
+      chats.sort((a, b) =>
+        (b.updatedAt?.toMillis?.() || 0) - (a.updatedAt?.toMillis?.() || 0)
+      );
+
+      modal(`<h2>Сообщения</h2>
+        <div style="display:grid;gap:9px">
+          ${chats.length ? chats.map(chat => `
+            <button class="btn softbtn" style="text-align:left" onclick="openChat('${esc(chat.id)}')">
+              ${esc(chat.listingName || 'Чат')}
+            </button>
+          `).join('') : '<p>У тебя пока нет чатов.</p>'}
+        </div>`);
+    } catch (e) {
+      showError(e, 'Не удалось загрузить список чатов.');
+    }
+  };
+
+  auth.onAuthStateChanged(async (user) => {
+    updateAccountButton();
+    currentUser = user ? {
+      uid: user.uid,
+      name: userLabel(user),
+      email: user.email || ''
+    } : null;
+
+    await loadListings();
+  });
+
+  window.addEventListener('beforeunload', () => {
+    if (activeMessageUnsubscribe) activeMessageUnsubscribe();
+  });
+
+  console.log('Cloud Devshop backend initialized.');
+})();
