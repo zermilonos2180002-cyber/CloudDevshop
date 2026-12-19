@@ -173,7 +173,7 @@
       await auth.signInWithPopup(provider);
       close();
     } catch (e) {
-      showError(e, 'Не удалось войти через Google. Проверь Authorized domains в Firebase.');
+      showError(e, 'Не удалось войти через Google.');
     }
   };
 
@@ -251,10 +251,17 @@
     const cover = $('#pCover').files?.[0];
     const price = Math.max(0, Number($('#pPrice').value) || 0);
 
-    if (!name || !file) {
-      say('Укажи название и выбери файл.');
-      return;
-    }
+if (!name || !file) {
+  say('Укажи название и выбери файл.');
+  return;
+}
+
+const latinName = /^[a-zA-Z0-9._ -]+$/;
+
+if (!latinName.test(file.name) || (cover && !latinName.test(cover.name))) {
+  say('Названия файлов должны быть только латиницей. Переименуй файл и попробуй снова.');
+  return;
+}
     if (file.size > 50 * 1024 * 1024 || (cover && cover.size > 50 * 1024 * 1024)) {
       say('Файл превышает лимит 50 МБ.');
       return;
@@ -299,7 +306,7 @@
       say('Публикация добавлена!');
       await loadListings();
     } catch (e) {
-      showError(e, 'Не удалось опубликовать ресурс. Проверь настройки Supabase Storage.');
+      showError(e, 'Не удалось опубликовать ресурс.');
     } finally {
       busy = false;
     }
@@ -326,7 +333,7 @@
       a.click();
       a.remove();
     } catch (e) {
-      showError(e, 'Не удалось скачать файл. Проверь доступ к Supabase Storage.');
+      showError(e, 'Не удалось скачать файл.');
     }
   };
 
