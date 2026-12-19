@@ -1,2 +1,0 @@
-# CloudDevshop
-Site for developers
